@@ -361,7 +361,7 @@ def script(name):
         # The unsend dialog, which instagram.com loads on demand.
         return ('__d("IGDMessageUnsendDialogOffMsysMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + UNSEND_DOC + '"}),null);'
                 '__d("IGDMessageUnsendDialogOffMsysMutation.graphql",[],(function(t,n,r,o,a,i){a.exports={fragment:{argumentDefinitions:['
-                '{defaultValue:null,kind:"LocalArgument",name:"message_id"},{defaultValue:null,kind:"LocalArgument",name:"thread_id"}]}}}),null);')
+                '{defaultValue:null,kind:"LocalArgument",name:"message_id"},{defaultValue:null,kind:"LocalArgument",name:"send_data"}]}}}),null);')
     if name == "IGDAWMainV4Worker.js":
         return f'self.importScripts("{base()}/rsrc.php/v4/yL/r/LSWorkerBundle.js");'
     if name == "LSWorkerBundle.js" and OFFMSYS:
@@ -629,7 +629,9 @@ def one_to_one(pk):
 def web_answer(name, v):
     pv = {k: x for k, x in v.items() if k.startswith("__relay_internal__pv__")}
     if name == "IGDMessageUnsendDialogOffMsysMutation":
-        key = int(v["thread_id"]) if set(v) == {"message_id", "thread_id"} and str(v.get("thread_id") or "").isdigit() else None
+        # As instagram.com's IGDMessageUnsendDialogOffMsys sends it: the thread's Instagram id.
+        igid = (v.get("send_data") or {}).get("thread_id") if set(v) == {"message_id", "send_data"} else None
+        key = next((k for k in MESSAGES if igid and f"34028236684171030{k}" == igid), None)  # as slide_thread() gives it
         found = next((m for m in MESSAGES.get(key, []) if m["mid"] == v.get("message_id") and m["sender"] == ME_CHAT), None)
         if found is None:
             return {"errors": [{"message": "A server error missing_required_variable_value occured.", "severity": "CRITICAL", "code": 1675012}], "data": None}
@@ -1002,7 +1004,10 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/vid/") and path[5:] in VIDEOS:
             return self.serve_file(os.path.join(os.environ["FINSTA_MOCK_VIDEOS"], path[5:]), "video/mp4")
         if path == "/ajax/bootloader-endpoint/":
-            mods = q.get("modules", [""])[0].split(",")
+            # Like instagram.com in November 2026: a POST works, a GET gets a generic error.
+            if method != "POST":
+                return self.send_json({"__ar": 1, "error": 1357004, "errorSummary": "Sorry, something went wrong", "payload": None})
+            mods = body.get("modules", [""])[0].split(",")
             src = f"http://127.0.0.1:{PORT}/rsrc.php/v4/un/r/UnsendBundle.js"
             res = {"x1": {"type": "js", "src": src}} if "IGDMessageUnsendDialogOffMsys.react" in mods else {}
             body = ("for (;;);" + json.dumps({"__ar": 1, "payload": None, "rsrcMap": res}).replace("/", "\\/")).encode()  # escaped like Meta's

@@ -1232,7 +1232,8 @@ impl Client {
             if let Some(l) = &lsd {
                 q.push(("lsd", l.clone()));
             }
-            for method in [Method::GET, Method::POST] {
+            // The website's loader answers a POST (a GET gets error 1357004).
+            for method in [Method::POST, Method::GET] {
                 let mut headers = self.headers(&method, WEB_API);
                 if let Some(l) = lsd.as_deref().and_then(|l| HeaderValue::from_str(l).ok()) {
                     headers.insert(HeaderName::from_static("x-fb-lsd"), l);
@@ -2153,21 +2154,16 @@ impl Client {
             if !Self::slide_mode(&st) {
                 bail!("Unsending isn't available for this account in Finsta yet.");
             }
-            let (fbid, _) = slide::slide_target(&st, &Recipient::Thread(thread_id.to_string()))?;
             let igid = st.slide.threads.get(thread_id).map(|t| t["thread_id"].as_str().unwrap_or_default().to_string()).unwrap_or_default();
+            if igid.is_empty() {
+                bail!("Couldn't find this conversation's id. Reopen it and try again.");
+            }
             // The website loads this mutation on demand: the scanner asks for its module.
             let name = st.config.as_ref().and_then(|c| {
                 c.ops.keys().find(|n| n.contains("Unsend") && n.ends_with("Mutation") && !n.contains("Story")).cloned()
             });
-            // shortcut: input names guessed; web_query keeps only those the saved definition declares, and the
-            // dialog's code is saved (CALLER_NEEDLES) to confirm them.
-            let otid = time_id().to_string();
-            let vars = json!({
-                "message_id": item_id, "thread_id": fbid, "thread_fbid": fbid, "ig_thread_igid": igid,
-                "offline_threading_id": otid, "mutation_token": otid,
-                "input": {"message_id": item_id, "thread_id": fbid},
-                "data": {"message_id": item_id, "thread_id": fbid},
-            });
+            // As IGDMessageUnsendDialogOffMsys sends it.
+            let vars = json!({"message_id": item_id, "send_data": {"thread_id": igid}});
             (vars, name)
         };
         let Some(name) = name else {
