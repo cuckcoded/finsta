@@ -671,7 +671,7 @@ struct Meta {
 }
 
 /// Bumped when the way scripts are searched changes, so old results are redone.
-const META_SCANNER: u64 = 15;
+const META_SCANNER: u64 = 16;
 
 /// How a story reply was delivered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -741,8 +741,9 @@ const CALLER_NEEDLES: &[&str] = &[
     "WmiStartResumableUpload",
     "FileMercuryUploadService",
     "cometAsyncFetch",
-    // Unsending a message.
+    // Unsending a message, and how the website loads code on demand.
     "IGDMessageUnsendDialogOffMsys",
+    "/ajax/bootloader-endpoint/",
     "IGDComposerRichContentGifs",
     // Saving posts, and folders.
     "usePolarisSaveMediaSaveMutation",
@@ -1188,15 +1189,40 @@ impl Client {
     async fn bootloader_scripts(&self, page: &ParsedPage, modules: &[&str]) -> Vec<String> {
         let def = |name: &str| page.defines.get(name).cloned().unwrap_or(Value::Null);
         let lsd = scalar(&def("LSD")["token"]);
+        let dtsg = ["DTSGInitialData", "DTSGInitData"].iter().find_map(|n| scalar(&def(n)["token"]));
         let site_data = def("SiteData");
         let mut out = Vec::new();
-        for module in modules {
-            let mut q: Vec<(&str, String)> =
-                vec![("modules", module.to_string()), ("__a", "1".into()), ("__d", "www".into()), ("__user", "0".into()), ("__comet_req", "7".into())];
-            for (field, key) in [("__hs", "haste_session"), ("__rev", "server_revision"), ("__hsi", "hsi")] {
+        // shortcut: parameters as the website's GraphQL calls send them; the loader's own code is saved
+        // (CALLER_NEEDLES) to confirm what it really sends.
+        for module in modules.iter().flat_map(|m| [m.to_string(), m.trim_end_matches(".react").to_string()]) {
+            if !out.is_empty() {
+                break;
+            }
+            let mut q: Vec<(&str, String)> = vec![
+                ("modules", module.clone()),
+                ("__d", "www".into()),
+                ("__user", "0".into()),
+                ("__a", "1".into()),
+                ("__req", "1".into()),
+                ("dpr", "1".into()),
+                ("__ccg", "GOOD".into()),
+                ("__comet_req", "7".into()),
+            ];
+            for (field, key) in [
+                ("__hs", "haste_session"),
+                ("__rev", "server_revision"),
+                ("__hsi", "hsi"),
+                ("__spin_r", "__spin_r"),
+                ("__spin_b", "__spin_b"),
+                ("__spin_t", "__spin_t"),
+            ] {
                 if let Some(v) = scalar(&site_data[key]) {
                     q.push((field, v));
                 }
+            }
+            if let Some(d) = &dtsg {
+                q.push(("fb_dtsg", d.clone()));
+                q.push(("jazoest", format!("2{}", d.bytes().map(u32::from).sum::<u32>())));
             }
             if let Some(l) = &lsd {
                 q.push(("lsd", l.clone()));
@@ -1211,7 +1237,15 @@ impl Client {
                 Err(_) => (0, String::new()),
             };
             let urls = script_urls(&text);
-            eprintln!("finsta: dm: bootloader for {module}: HTTP {status}, {} bytes, {} scripts", text.len(), urls.len());
+            // Structure only: top-level fields and the error number.
+            let v: Value = serde_json::from_str(text.trim_start().trim_start_matches("for (;;);")).unwrap_or(Value::Null);
+            let keys: Vec<&String> = v.as_object().map(|o| o.keys().collect()).unwrap_or_default();
+            eprintln!(
+                "finsta: dm: bootloader for {module}: HTTP {status}, {} bytes, {} scripts, fields {keys:?}, error {}",
+                text.len(),
+                urls.len(),
+                v["error"]
+            );
             out.extend(urls);
         }
         out
