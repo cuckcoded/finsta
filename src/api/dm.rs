@@ -671,7 +671,7 @@ struct Meta {
 }
 
 /// Bumped when the way scripts are searched changes, so old results are redone.
-const META_SCANNER: u64 = 16;
+const META_SCANNER: u64 = 17;
 
 /// How a story reply was delivered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -744,6 +744,8 @@ const CALLER_NEEDLES: &[&str] = &[
     // Unsending a message, and how the website loads code on demand.
     "IGDMessageUnsendDialogOffMsys",
     "/ajax/bootloader-endpoint/",
+    "BootloaderEndpointConfig",
+    "bootloader-endpoint",
     "IGDComposerRichContentGifs",
     // Saving posts, and folders.
     "usePolarisSaveMediaSaveMutation",
@@ -1191,6 +1193,9 @@ impl Client {
         let lsd = scalar(&def("LSD")["token"]);
         let dtsg = ["DTSGInitialData", "DTSGInitData"].iter().find_map(|n| scalar(&def(n)["token"]));
         let site_data = def("SiteData");
+        for (name, v) in page.defines.iter().filter(|(n, _)| n.contains("Bootloader")) {
+            eprintln!("finsta: dm: page config {name}: {}", shape(v));
+        }
         let mut out = Vec::new();
         // shortcut: parameters as the website's GraphQL calls send them; the loader's own code is saved
         // (CALLER_NEEDLES) to confirm what it really sends.
@@ -1227,26 +1232,35 @@ impl Client {
             if let Some(l) = &lsd {
                 q.push(("lsd", l.clone()));
             }
-            let mut headers = self.headers(&Method::GET, WEB_API);
-            if let Some(l) = lsd.as_deref().and_then(|l| HeaderValue::from_str(l).ok()) {
-                headers.insert(HeaderName::from_static("x-fb-lsd"), l);
+            for method in [Method::GET, Method::POST] {
+                let mut headers = self.headers(&method, WEB_API);
+                if let Some(l) = lsd.as_deref().and_then(|l| HeaderValue::from_str(l).ok()) {
+                    headers.insert(HeaderName::from_static("x-fb-lsd"), l);
+                }
+                let url = format!("{}ajax/bootloader-endpoint/", web_base());
+                let req = if method == Method::GET { self.inner.http.get(url).query(&q) } else { self.inner.http.post(url).form(&q) };
+                let (status, text) = match req.headers(headers).send().await {
+                    Ok(r) => (r.status().as_u16(), r.text().await.unwrap_or_default()),
+                    Err(_) => (0, String::new()),
+                };
+                let urls = script_urls(&text);
+                // Structure, the error number and Instagram's own (generic) error text, quoted values hidden.
+                let v: Value = serde_json::from_str(text.trim_start().trim_start_matches("for (;;);")).unwrap_or(Value::Null);
+                let keys: Vec<&String> = v.as_object().map(|o| o.keys().collect()).unwrap_or_default();
+                let why = |k: &str| redact_quoted(&v[k].as_str().unwrap_or_default().chars().take(160).collect::<String>());
+                eprintln!(
+                    "finsta: dm: bootloader {method} for {module}: HTTP {status}, {} bytes, {} scripts, fields {keys:?}, error {} ({}: {})",
+                    text.len(),
+                    urls.len(),
+                    v["error"],
+                    why("errorSummary"),
+                    why("errorDescription")
+                );
+                if !urls.is_empty() {
+                    out.extend(urls);
+                    break;
+                }
             }
-            let res = self.inner.http.get(format!("{}ajax/bootloader-endpoint/", web_base())).headers(headers).query(&q).send().await;
-            let (status, text) = match res {
-                Ok(r) => (r.status().as_u16(), r.text().await.unwrap_or_default()),
-                Err(_) => (0, String::new()),
-            };
-            let urls = script_urls(&text);
-            // Structure only: top-level fields and the error number.
-            let v: Value = serde_json::from_str(text.trim_start().trim_start_matches("for (;;);")).unwrap_or(Value::Null);
-            let keys: Vec<&String> = v.as_object().map(|o| o.keys().collect()).unwrap_or_default();
-            eprintln!(
-                "finsta: dm: bootloader for {module}: HTTP {status}, {} bytes, {} scripts, fields {keys:?}, error {}",
-                text.len(),
-                urls.len(),
-                v["error"]
-            );
-            out.extend(urls);
         }
         out
     }
