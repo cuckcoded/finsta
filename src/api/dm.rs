@@ -1991,7 +1991,7 @@ impl Client {
 
     /// Upload a photo or video the way the website's
     /// WmiStartRuploadAndGetMercuryFallback and ResumableUploadServiceComet
-    /// do: one POST of the whole file. Returns its attachment id ("h").
+    /// do: one POST of the whole file. Returns its attachment id.
     async fn rupload(&self, cfg: &PageConfig, bytes: Vec<u8>, mime: &str) -> Result<String> {
         let (consumer, kind, ext) = match mime.split('/').next() {
             Some("image") => ("messenger_image", "image_type", "jpg"),
@@ -2028,11 +2028,16 @@ impl Client {
         self.absorb_headers(resp.headers());
         let text = resp.text().await.map_err(|e| e.without_url())?;
         let v: Value = serde_json::from_str(text.trim_start().trim_start_matches("for (;;);")).unwrap_or(Value::Null);
-        let h = match &v["h"] {
-            Value::String(h) => h.clone(),
-            Value::Number(n) => n.to_string(),
-            _ => String::new(),
-        };
+        // As WmiStartResumableUpload reads it; "h" is the older answer.
+        let h = ["media_id_str", "media_id", "h"]
+            .iter()
+            .map(|k| match &v[k] {
+                Value::String(h) => h.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            })
+            .find(|h| !h.is_empty())
+            .unwrap_or_default();
         if status.as_u16() == 429 {
             return Err(RateLimited.into());
         }

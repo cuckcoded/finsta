@@ -957,7 +957,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"debug_info": {"type": "ProcessingFailedError", "message": "bad upload"}}, 400)
             h = str(len(UPLOADS) + 9000000)
             UPLOADS[h] = (consumer, hd["x-entity-type"], len(data))
-            return self.send_json({"h": h})
+            return self.send_json({"media_id": int(h), "media_id_str": h})  # as rupload.instagram.com answered in November 2026
         if method == "POST":
             n = int(self.headers.get("Content-Length", 0))
             body = parse_qs(self.rfile.read(n).decode())
