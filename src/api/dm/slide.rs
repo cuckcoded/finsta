@@ -9,6 +9,8 @@
 //! - `IGDThreadListOffMsysPaginationQuery`: more conversations
 //! - `IGDMessageListOffMsysQuery`: a conversation's messages, newest first
 //! - `IGDirectTextSendMutation`: send a text message
+//! - `IGDirectMediaSendMutation`: send an uploaded photo or video (as
+//!   IGDMAPISendMediaMessage and IGDMediaPublisher build it)
 //! - `useIGDMarkThreadAsReadMutation`: mark a conversation as read up to a
 //!   message (inputs as in the website's `useIGDMarkThreadAsRead`)
 //!
@@ -31,6 +33,7 @@ const MARK_READ: &str = "useIGDMarkThreadAsReadMutation";
 const STORY_REPLY: &str = "IGDirectStoryShareReplyMutation";
 const STORY_SHARE: &str = "IGDirectStoryShareMutation";
 const SEND_GIF: &str = "IGDirectAnimatedMediaSendMutation";
+const SEND_MEDIA: &str = "IGDirectMediaSendMutation";
 const REACT: &str = "IGDirectReactionSendMutation";
 
 /// Values the website computes on its side ("provided variables").
@@ -359,7 +362,7 @@ impl SlideState {
     }
 
     /// The 1:1 conversation with `user_pk`, if known.
-    fn one_to_one(&self, user_pk: &str, viewer_pk: &str) -> Option<String> {
+    pub(super) fn one_to_one(&self, user_pk: &str, viewer_pk: &str) -> Option<String> {
         self.sorted_ids().into_iter().find(|id| {
             let t = &self.threads[id];
             let users = self.users(t, viewer_pk);
@@ -698,6 +701,31 @@ impl Client {
         })
     }
 
+    /// Send a photo or video already uploaded (`attachment_fbid` from
+    /// rupload) into an existing conversation, as IGDMediaPublisher does.
+    pub(super) async fn slide_send_media(
+        &self,
+        st: &mut DmState,
+        thread_fbid: &str,
+        attachment_fbid: &str,
+        reply_to: Option<&str>,
+    ) -> Result<()> {
+        let vars = json!({
+            "attachment_fbid": attachment_fbid,
+            "forwarded_from_thread_id": null,
+            "is_forwarded_from_own_message": null,
+            "offline_threading_id": time_id().to_string(),
+            "reply_to_message_id": reply_to,
+            "thread_id": thread_fbid,
+        });
+        let data = self.slide_op(st, SEND_MEDIA, vars).await?;
+        let sent = &data["xig_direct_media_send_with_slide_messaging_response"];
+        if s(&sent["message_id"]).is_empty() && s(&sent["id"]).is_empty() {
+            bail!("Instagram didn't confirm the attachment");
+        }
+        Ok(())
+    }
+
     pub(super) async fn slide_send(
         &self,
         st: &mut DmState,
@@ -801,7 +829,7 @@ impl Client {
 
 /// Where the website's share and GIF sends go: a conversation (its fbid), or
 /// people (a JSON list of their ids).
-fn slide_target(st: &DmState, to: &Recipient) -> Result<(Option<String>, Option<String>)> {
+pub(super) fn slide_target(st: &DmState, to: &Recipient) -> Result<(Option<String>, Option<String>)> {
     Ok(match to {
         Recipient::Thread(id) => {
             let t = st.slide.threads.get(id).cloned().unwrap_or_default();

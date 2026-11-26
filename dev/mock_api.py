@@ -312,9 +312,11 @@ REPLY_DOC = "24000000000000006"
 REACT_DOC = "24000000000000007"
 SHARE_DOC = "24000000000000008"
 GIF_DOC = "24000000000000009"
+MEDIA_DOC = "24000000000000010"
+UPLOADS = {}  # attachment id -> (consumer, MIME type, size); FINSTA_RUPLOAD_BASE=http://127.0.0.1:8765/rupload/
 GIPHY_KEY = "mockgiphykey"  # FINSTA_GIPHY_BASE=http://127.0.0.1:8765/giphy/ and this key in Preferences (GIFs and stickers)
 SLIDE_DOCS = {INBOX_DOC: "inbox", LIST_DOC: "more threads", MESSAGES_DOC: "messages", SEND_DOC: "send", MARK_DOC: "mark read", REPLY_DOC: "story reply",
-              REACT_DOC: "react", SHARE_DOC: "story share", GIF_DOC: "gif"}
+              REACT_DOC: "react", SHARE_DOC: "story share", GIF_DOC: "gif", MEDIA_DOC: "media"}
 REPLY_FAILS = "--reply-fails" in sys.argv  # story replies fail natively (as on instagram.com in November 2026)
 OFFMSYS = "--offmsys" in sys.argv  # instagram.com as of November 2026
 EMBED = "--embed" in sys.argv  # put the conversations in the page, as instagram.com did until late 2026
@@ -367,6 +369,7 @@ def script(name):
                 '__d("IGDirectReactionSendMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + REACT_DOC + '"}),null);'
                 '__d("IGDirectStoryShareMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + SHARE_DOC + '"}),null);'
                 '__d("IGDirectAnimatedMediaSendMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + GIF_DOC + '"}),null);'
+                '__d("IGDirectMediaSendMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + MEDIA_DOC + '"}),null);'
                 + "".join(f'__d("{n}_instagramRelayOperation",[],(function(a,b,c,d,e,f){{e.exports="{d}"}}),null);' for d, n in WEB_DOCS.items())
                 + WEB_MODULES +
                 '__d("IGDMaxUnreadMessagesCount.relayprovider",[],(function(t,n,r,o,a,i,l){l.get=function(){return 20}}),null);'
@@ -497,6 +500,20 @@ def slide_answer(op, v):
         sent["reply"] = next((m for m in MESSAGES[key] if m["mid"] == d["reply_to_message_id"]), None)
         MESSAGES[key].append(sent)
         return {"data": {"direct_animated_media_send": {"message_id": sent["mid"], "id": "x"}}}
+    if op == "media":
+        # As instagram.com's IGDMAPISendMediaMessage and IGDMediaPublisher build it.
+        if set(v) - {"__relay_internal__pv__IGDMaxUnreadMessagesCountrelayprovider"} != {"attachment_fbid", "forwarded_from_thread_id", "is_forwarded_from_own_message",
+                                                                                         "offline_threading_id", "reply_to_message_id", "thread_id"}:
+            return {"errors": [{"message": "A server error noncoercible_variable_value occured.", "severity": "CRITICAL", "code": 1675012}], "data": None}
+        key = int(v["thread_id"]) if str(v.get("thread_id") or "").isdigit() and int(v["thread_id"]) in MESSAGES else None
+        up = UPLOADS.get(str(v.get("attachment_fbid")))
+        if key is None or up is None or not v.get("offline_threading_id"):
+            return {"errors": [{"message": "A server error missing_required_variable_value occured.", "severity": "CRITICAL", "code": 1675012}], "data": None}
+        sent = msg(f"md{time.time_ns()}", ME_CHAT, 0, attach=("blob", img(f"sent-{up[0]}-{up[2]}", 1080, 1350)))
+        sent["ts"] = time.time_ns() // 1_000_000
+        sent["reply"] = next((m for m in MESSAGES[key] if m["mid"] == v["reply_to_message_id"]), None)
+        MESSAGES[key].append(sent)
+        return {"data": {"xig_direct_media_send_with_slide_messaging_response": {"message_id": sent["mid"], "timestamp_ms": str(sent["ts"]), "id": "x"}}}
     if op == "story share":
         # As instagram.com's IGDMAPISendStoryShare builds it.
         d, sd = v.get("data") or {}, v.get("send_data") or {}
@@ -925,6 +942,22 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         path = u.path
         body = {}
+        if method == "POST" and path.startswith("/rupload/"):
+            # As ResumableUploadServiceComet sends it: the whole file, described in headers.
+            n = int(self.headers.get("Content-Length", 0))
+            data = self.rfile.read(n)
+            hd = {k.lower(): v for k, v in self.headers.items()}
+            consumer = path.split("/")[2]
+            kind = {"messenger_image": "image_type", "messenger_video": "video_type"}.get(consumer)
+            with open(sys.argv[2] if len(sys.argv) > 2 else "/dev/null", "a") as f:
+                f.write(f"RUPLOAD {consumer} q={sorted(q)} len={len(data)} entity={hd.get('x-entity-type')} {hd.get('x-entity-length')} {hd.get('x-entity-name')} "
+                        f"offset={hd.get('offset')} user={hd.get('ig-u-ds-user-id')} {kind}={hd.get(kind or '')} cookie={'sessionid=' in hd.get('cookie', '')}\n")
+            if kind is None or hd.get(kind) != "FILE_ATTACHMENT" or str(len(data)) != hd.get("x-entity-length") or not hd.get("ig-u-ds-user-id") \
+                    or not hd.get("x-entity-type", "").startswith(("image/", "video/")) or "sessionid=" not in hd.get("cookie", ""):
+                return self.send_json({"debug_info": {"type": "ProcessingFailedError", "message": "bad upload"}}, 400)
+            h = str(len(UPLOADS) + 9000000)
+            UPLOADS[h] = (consumer, hd["x-entity-type"], len(data))
+            return self.send_json({"h": h})
         if method == "POST":
             n = int(self.headers.get("Content-Length", 0))
             body = parse_qs(self.rfile.read(n).decode())

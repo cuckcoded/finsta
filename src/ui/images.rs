@@ -54,6 +54,16 @@ pub fn cached(url: &str) -> Option<gdk::Texture> {
     CACHE.with(|c| c.borrow().0.get(url).cloned())
 }
 
+/// Show `tex` wherever `key` is loaded, e.g. a photo on its way out.
+pub fn remember(key: &str, tex: gdk::Texture) {
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0.insert(key.to_string(), tex).is_none() {
+            c.1.push_back(key.to_string());
+        }
+    });
+}
+
 pub async fn texture(url: &str) -> Option<gdk::Texture> {
     if url.is_empty() {
         return None;

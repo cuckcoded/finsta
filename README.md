@@ -80,7 +80,9 @@ There are no reels, no explore page, no suggested posts and no ads.
   stickers play while they're on screen. The GIF button next to the message
   box searches GIPHY for GIFs or stickers and sends the one you pick; it
   needs your own GIPHY API key (free at developers.giphy.com) in
-  Preferences. Only your searches go to GIPHY.
+  Preferences. Only your searches go to GIPHY. The paperclip button sends a
+  photo or video from your computer, one at a time, into a conversation
+  that already has messages.
 - **Preferences** (main menu, <kbd>Ctrl</kbd>+<kbd>,</kbd>): run in the
   background (closing the window keeps Finsta running; Quit is in the main
   menu, <kbd>Ctrl</kbd>+<kbd>Q</kbd>), start at login, and notifications.

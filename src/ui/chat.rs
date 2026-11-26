@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gdk, gio, glib};
 use serde_json::Value;
 
 use crate::api::{Disappearing, DmContent, DmItem, Media, Recipient, Thread, User};
@@ -258,6 +258,7 @@ pub fn page(main: &Rc<Main>, target: ChatTarget) -> adw::NavigationPage {
     });
 
     composer_row.prepend(&gif_button(&chat));
+    composer_row.prepend(&attach_button(&chat));
     let weak = Rc::downgrade(&chat);
     reply_cancel.connect_clicked(move |_| {
         if let Some(c) = weak.upgrade() {
@@ -794,7 +795,62 @@ impl Chat {
         });
     }
 
-    /// Show a message right away (`item_type` and `extra` as Instagram sends
+    /// Send a photo or video from disk.
+    fn send_file(self: &Rc<Self>, path: std::path::PathBuf) {
+        let (kind, _) = gio::content_type_guess(Some(&path), None);
+        let mime = gio::content_type_get_mime_type(&kind).map(|m| m.to_string()).unwrap_or_default();
+        let video = mime.starts_with("video/");
+        let Some(main) = self.main.upgrade() else { return };
+        if !video && !mime.starts_with("image/") {
+            main.toast("Finsta can send only photos and videos");
+            return;
+        }
+        // Instagram's own limit is lower; this only keeps huge files out of memory.
+        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > 100 << 20 {
+            main.toast("That file is too big to send");
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let loaded = rt::bg(async move {
+                let bytes = std::fs::read(&path).ok()?;
+                let tex = if video { None } else { gdk::Texture::from_bytes(&glib::Bytes::from(&bytes)).ok() };
+                Some((bytes, tex))
+            })
+            .await;
+            let Some(c) = weak.upgrade() else { return };
+            let Some((bytes, tex)) = loaded else {
+                if let Some(main) = c.main.upgrade() {
+                    main.toast("Couldn't read that file");
+                }
+                return;
+            };
+            if !video && tex.is_none() {
+                if let Some(main) = c.main.upgrade() {
+                    main.toast("Finsta can't read this kind of photo");
+                }
+                return;
+            }
+            // Shown from memory until Instagram has it.
+            let key = format!("local:{}", uuid::Uuid::new_v4());
+            let (w, h) = tex.as_ref().map(|t| (t.width(), t.height())).unwrap_or((16, 9));
+            if let Some(tex) = tex {
+                images::remember(&key, tex);
+            }
+            let size = serde_json::json!([{ "url": key, "width": w, "height": h }]);
+            let mut media = serde_json::json!({ "image_versions2": { "candidates": size }, "original_width": w, "original_height": h });
+            if video {
+                media["video_versions"] = size;
+            }
+            let mut extra = serde_json::Map::new();
+            extra.insert("media".into(), media);
+            c.deliver("media", extra, String::new(), move |client, to, reply| async move {
+                client.send_media(&to, bytes, &mime, reply.as_deref()).await
+            });
+        });
+    }
+
+    /// Show a message right away    /// Show a message right away (`item_type` and `extra` as Instagram sends
     /// it back), send it with `send` (as a reply if one is chosen), then fetch
     /// the conversation so it shows for real. If sending fails, `text` goes
     /// back in the message box. Whether it started.
@@ -1075,6 +1131,35 @@ fn message_menu(chat: &Rc<Chat>, bubble: &gtk::Widget, item: &DmItem) {
 }
 
 /// The GIF button: search GIPHY (with your key from Preferences) and send one.
+fn attach_button(chat: &Rc<Chat>) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name("mail-attachment-symbolic")
+        .tooltip_text("Send a photo or video")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    let weak = Rc::downgrade(chat);
+    button.connect_clicked(move |b| {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Photos and videos"));
+        filter.add_mime_type("image/*");
+        filter.add_mime_type("video/*");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        let dialog = gtk::FileDialog::builder().title("Send a Photo or Video").filters(&filters).modal(true).build();
+        let window = b.root().and_downcast::<gtk::Window>();
+        let weak = weak.clone();
+        dialog.open(window.as_ref(), gio::Cancellable::NONE, move |res| {
+            if let (Ok(file), Some(c)) = (res, weak.upgrade())
+                && let Some(path) = file.path()
+            {
+                c.send_file(path);
+            }
+        });
+    });
+    button
+}
+
 fn gif_button(chat: &Rc<Chat>) -> gtk::MenuButton {
     let gifs_tab = gtk::ToggleButton::builder().label("GIFs").active(true).build();
     let stickers_tab = gtk::ToggleButton::builder().label("Stickers").group(&gifs_tab).build();

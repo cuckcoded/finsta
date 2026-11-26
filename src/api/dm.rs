@@ -671,7 +671,7 @@ struct Meta {
 }
 
 /// Bumped when the way scripts are searched changes, so old results are redone.
-const META_SCANNER: u64 = 13;
+const META_SCANNER: u64 = 14;
 
 /// How a story reply was delivered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -738,6 +738,9 @@ const CALLER_NEEDLES: &[&str] = &[
     "IGDirectAnimatedMediaSendMutation",
     "mediaStaging",
     "rupload",
+    "WmiStartResumableUpload",
+    "FileMercuryUploadService",
+    "cometAsyncFetch",
     "IGDComposerRichContentGifs",
     // Saving posts, and folders.
     "usePolarisSaveMediaSaveMutation",
@@ -1954,6 +1957,91 @@ impl Client {
                 self.send_text(to, &gif.page, reply_to).await
             }
         }
+    }
+
+    /// Send a photo or video (its bytes and MIME type, `image/...` or
+    /// `video/...`) into a conversation, as instagram.com does: upload it to
+    /// rupload, then send the upload's id.
+    pub async fn send_media(&self, to: &Recipient, bytes: Vec<u8>, mime: &str, reply_to: Option<&str>) -> Result<Option<String>> {
+        let (thread, fbid, cfg) = {
+            let mut st = self.inner.dm.lock().await;
+            if st.config.is_none() {
+                self.dm_load_page(&mut st).await?;
+            }
+            if !Self::slide_mode(&st) {
+                bail!("Sending photos and videos isn't available for this account in Finsta yet.");
+            }
+            let to = match to {
+                Recipient::User(pk) => match st.slide.one_to_one(pk, &self.user_id()) {
+                    Some(id) => Recipient::Thread(id),
+                    None => bail!("Send a message first: Finsta can send photos and videos only in an existing conversation."),
+                },
+                t => t.clone(),
+            };
+            let Recipient::Thread(thread) = &to else { unreachable!() };
+            let (fbid, _) = slide::slide_target(&st, &to)?;
+            (thread.clone(), fbid.unwrap_or_default(), st.config.clone().ok_or_else(|| anyhow!("inbox not loaded"))?)
+        };
+        // The upload runs without the chat lock, so messages keep coming in meanwhile.
+        let attachment = self.rupload(&cfg, bytes, mime).await?;
+        let mut st = self.inner.dm.lock().await;
+        self.slide_send_media(&mut st, &fbid, &attachment, reply_to).await?;
+        Ok(Some(thread))
+    }
+
+    /// Upload a photo or video the way the website's
+    /// WmiStartRuploadAndGetMercuryFallback and ResumableUploadServiceComet
+    /// do: one POST of the whole file. Returns its attachment id ("h").
+    async fn rupload(&self, cfg: &PageConfig, bytes: Vec<u8>, mime: &str) -> Result<String> {
+        let (consumer, kind, ext) = match mime.split('/').next() {
+            Some("image") => ("messenger_image", "image_type", "jpg"),
+            Some("video") => ("messenger_video", "video_type", "mp4"),
+            _ => bail!("Finsta can send only photos and videos"),
+        };
+        let base = std::env::var("FINSTA_RUPLOAD_BASE").unwrap_or_else(|_| "https://rupload.instagram.com/".into());
+        let mut url = reqwest::Url::parse(&format!("{base}{consumer}/{}", uuid::Uuid::new_v4()))?;
+        if let Some(dtsg) = &cfg.dtsg {
+            // shortcut: the website's fetch helper may add these itself; unconfirmed until its callers are saved (scanner 14).
+            let jazoest = format!("2{}", dtsg.bytes().map(u32::from).sum::<u32>());
+            url.query_pairs_mut().append_pair("__a", "1").append_pair("__comet_req", "7").append_pair("fb_dtsg", dtsg).append_pair("jazoest", &jazoest);
+        }
+        let mut headers = self.headers(&Method::POST, "https://rupload.instagram.com/");
+        let len = bytes.len().to_string();
+        // The file's own name stays private: Instagram gets a generic one.
+        let name = format!("upload.{ext}");
+        let user = self.user_id();
+        for (k, v) in [
+            ("x-entity-name", name.as_str()),
+            ("x-entity-type", mime),
+            ("x-entity-length", len.as_str()),
+            ("offset", "0"),
+            ("ig-u-ds-user-id", user.as_str()),
+            (kind, "FILE_ATTACHMENT"),
+            ("content-type", "application/octet-stream"),
+        ] {
+            if let Ok(v) = HeaderValue::from_str(v) {
+                headers.insert(HeaderName::from_static(k), v);
+            }
+        }
+        let resp = self.inner.http.post(url).headers(headers).body(bytes).send().await.map_err(|e| e.without_url())?;
+        let status = resp.status();
+        self.absorb_headers(resp.headers());
+        let text = resp.text().await.map_err(|e| e.without_url())?;
+        let v: Value = serde_json::from_str(text.trim_start().trim_start_matches("for (;;);")).unwrap_or(Value::Null);
+        let h = match &v["h"] {
+            Value::String(h) => h.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
+        if status.as_u16() == 429 {
+            return Err(RateLimited.into());
+        }
+        if !status.is_success() || h.is_empty() {
+            let keys: Vec<&str> = v.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+            eprintln!("finsta: dm: upload -> HTTP {status}, {} bytes, fields {keys:?}", text.len());
+            bail!("Instagram didn't accept the upload (HTTP {})", status.as_u16());
+        }
+        Ok(h)
     }
 
     /// Share a story (its numeric id) as a story, not a link.
