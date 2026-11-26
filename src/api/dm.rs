@@ -671,7 +671,7 @@ struct Meta {
 }
 
 /// Bumped when the way scripts are searched changes, so old results are redone.
-const META_SCANNER: u64 = 14;
+const META_SCANNER: u64 = 15;
 
 /// How a story reply was delivered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -741,6 +741,8 @@ const CALLER_NEEDLES: &[&str] = &[
     "WmiStartResumableUpload",
     "FileMercuryUploadService",
     "cometAsyncFetch",
+    // Unsending a message.
+    "IGDMessageUnsendDialogOffMsys",
     "IGDComposerRichContentGifs",
     // Saving posts, and folders.
     "usePolarisSaveMediaSaveMutation",
@@ -751,6 +753,9 @@ const CALLER_NEEDLES: &[&str] = &[
     "PolarisHashtag",
     "explore/tags/",
 ];
+
+/// Website modules that load only on demand, whose code Finsta needs.
+const LAZY_MODULES: &[&str] = &["IGDMessageUnsendDialogOffMsys.react"];
 
 /// Places in the website's own code worth quoting in the log while working
 /// out how its messaging works now. Only ever matched against public scripts.
@@ -1025,6 +1030,12 @@ impl Client {
         )
         .unwrap();
         let mut named_ops: BTreeSet<String> = BTreeSet::new();
+        // Modules the website loads only on demand, such as the unsend dialog.
+        let lazy = self.bootloader_scripts(page, LAZY_MODULES).await;
+        eprintln!("finsta: dm: {} on-demand script(s) for {} module(s)", lazy.len(), LAZY_MODULES.len());
+        for u in lazy.into_iter().rev() {
+            queue.push_front(u);
+        }
         while checked + failed < 1000 {
             let mut batch = Vec::new();
             while batch.len() < 8 {
@@ -1170,6 +1181,40 @@ impl Client {
         eprintln!("finsta: dm: other message operation names in the scripts: {unnamed:?}");
         save_meta(&meta);
         meta
+    }
+
+    /// Script addresses for website modules that load on demand, from the
+    /// website's bootloader (as its Bootloader module asks for them).
+    async fn bootloader_scripts(&self, page: &ParsedPage, modules: &[&str]) -> Vec<String> {
+        let def = |name: &str| page.defines.get(name).cloned().unwrap_or(Value::Null);
+        let lsd = scalar(&def("LSD")["token"]);
+        let site_data = def("SiteData");
+        let mut out = Vec::new();
+        for module in modules {
+            let mut q: Vec<(&str, String)> =
+                vec![("modules", module.to_string()), ("__a", "1".into()), ("__d", "www".into()), ("__user", "0".into()), ("__comet_req", "7".into())];
+            for (field, key) in [("__hs", "haste_session"), ("__rev", "server_revision"), ("__hsi", "hsi")] {
+                if let Some(v) = scalar(&site_data[key]) {
+                    q.push((field, v));
+                }
+            }
+            if let Some(l) = &lsd {
+                q.push(("lsd", l.clone()));
+            }
+            let mut headers = self.headers(&Method::GET, WEB_API);
+            if let Some(l) = lsd.as_deref().and_then(|l| HeaderValue::from_str(l).ok()) {
+                headers.insert(HeaderName::from_static("x-fb-lsd"), l);
+            }
+            let res = self.inner.http.get(format!("{}ajax/bootloader-endpoint/", web_base())).headers(headers).query(&q).send().await;
+            let (status, text) = match res {
+                Ok(r) => (r.status().as_u16(), r.text().await.unwrap_or_default()),
+                Err(_) => (0, String::new()),
+            };
+            let urls = script_urls(&text);
+            eprintln!("finsta: dm: bootloader for {module}: HTTP {status}, {} bytes, {} scripts", text.len(), urls.len());
+            out.extend(urls);
+        }
+        out
     }
 
     /// Read the chat settings from the inbox page (and log their structure).
@@ -2047,6 +2092,42 @@ impl Client {
             bail!("Instagram didn't accept the upload (HTTP {})", status.as_u16());
         }
         Ok(h)
+    }
+
+    /// Take back one of your messages, for everyone, as instagram.com's
+    /// unsend dialog (IGDMessageUnsendDialogOffMsys) does.
+    pub async fn unsend(&self, thread_id: &str, item_id: &str) -> Result<()> {
+        let (vars, name) = {
+            let mut st = self.inner.dm.lock().await;
+            if st.config.is_none() {
+                self.dm_load_page(&mut st).await?;
+            }
+            if !Self::slide_mode(&st) {
+                bail!("Unsending isn't available for this account in Finsta yet.");
+            }
+            let (fbid, _) = slide::slide_target(&st, &Recipient::Thread(thread_id.to_string()))?;
+            let igid = st.slide.threads.get(thread_id).map(|t| t["thread_id"].as_str().unwrap_or_default().to_string()).unwrap_or_default();
+            // The website loads this mutation on demand: the scanner asks for its module.
+            let name = st.config.as_ref().and_then(|c| {
+                c.ops.keys().find(|n| n.contains("Unsend") && n.ends_with("Mutation") && !n.contains("Story")).cloned()
+            });
+            // shortcut: input names guessed; web_query keeps only those the saved definition declares, and the
+            // dialog's code is saved (CALLER_NEEDLES) to confirm them.
+            let otid = time_id().to_string();
+            let vars = json!({
+                "message_id": item_id, "thread_id": fbid, "thread_fbid": fbid, "ig_thread_igid": igid,
+                "offline_threading_id": otid, "mutation_token": otid,
+                "input": {"message_id": item_id, "thread_id": fbid},
+                "data": {"message_id": item_id, "thread_id": fbid},
+            });
+            (vars, name)
+        };
+        let Some(name) = name else {
+            eprintln!("finsta: dm: no unsend operation in the website's scripts");
+            bail!("Finsta hasn't found how instagram.com unsends messages yet");
+        };
+        self.web_query(&name, vars, INBOX_REFERER).await?;
+        Ok(())
     }
 
     /// Share a story (its numeric id) as a story, not a link.

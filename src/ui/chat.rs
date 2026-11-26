@@ -978,6 +978,55 @@ impl Chat {
         });
     }
 
+    /// Ask, then take back one of your messages for everyone.
+    fn confirm_unsend(self: &Rc<Self>, item_id: &str) {
+        let Some(main) = self.main.upgrade() else { return };
+        let dialog = adw::AlertDialog::new(
+            Some("Unsend Message?"),
+            Some("It will be removed for everyone in the conversation."),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("unsend", "Unsend")]);
+        dialog.set_response_appearance("unsend", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let (weak, item_id) = (Rc::downgrade(self), item_id.to_string());
+        dialog.connect_response(None, move |_, response| {
+            if response == "unsend"
+                && let Some(c) = weak.upgrade()
+            {
+                c.unsend(&item_id);
+            }
+        });
+        dialog.present(Some(&main.window));
+    }
+
+    fn unsend(self: &Rc<Self>, item_id: &str) {
+        let Some(main) = self.main.upgrade() else { return };
+        let thread_id = self.thread.borrow().thread_id.clone();
+        let (client, id, weak) = (main.client.clone(), item_id.to_string(), Rc::downgrade(self));
+        let gone = id.clone();
+        glib::spawn_future_local(async move {
+            let res = rt::bg(async move { client.unsend(&thread_id, &id).await }).await;
+            let Some(c) = weak.upgrade() else { return };
+            match res {
+                Ok(()) => {
+                    // Refetching only adds messages, so drop it here.
+                    c.items.borrow_mut().retain(|i| i.item_id != gone);
+                    c.render();
+                }
+                Err(e) => {
+                    if let Some(main) = c.main.upgrade() {
+                        if api_login_required(&e) {
+                            main.handle_error(&e);
+                        } else {
+                            main.toast(&format!("Couldn't unsend: {e}"));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     fn render(self: &Rc<Self>) {
         // Rebuilding the list must not move the view if you've scrolled up.
         if !self.stick_to_bottom.get() && self.keep_distance_from_bottom.get().is_none() {
@@ -1119,6 +1168,15 @@ fn message_menu(chat: &Rc<Chat>, bubble: &gtk::Widget, item: &DmItem) {
             }
             _ => {}
         }
+        if item.user_id == chat.viewer_id && !item.item_id.starts_with("pending:") {
+            m.section();
+            let (w, id) = (Rc::downgrade(&chat), item.item_id.clone());
+            m.item("Unsend", move || {
+                if let Some(chat) = w.upgrade() {
+                    chat.confirm_unsend(&id);
+                }
+            });
+        }
         let thread = chat.thread.borrow().clone();
         if item.user_id != chat.viewer_id
             && let Some(sender) = thread.user(&item.user_id)
@@ -1130,7 +1188,7 @@ fn message_menu(chat: &Rc<Chat>, bubble: &gtk::Widget, item: &DmItem) {
     });
 }
 
-/// The GIF button: search GIPHY (with your key from Preferences) and send one.
+/// The paperclip button: send a photo or video from disk.
 fn attach_button(chat: &Rc<Chat>) -> gtk::Button {
     let button = gtk::Button::builder()
         .icon_name("mail-attachment-symbolic")
@@ -1160,6 +1218,7 @@ fn attach_button(chat: &Rc<Chat>) -> gtk::Button {
     button
 }
 
+/// The GIF button: search GIPHY (with your key from Preferences) and send one.
 fn gif_button(chat: &Rc<Chat>) -> gtk::MenuButton {
     let gifs_tab = gtk::ToggleButton::builder().label("GIFs").active(true).build();
     let stickers_tab = gtk::ToggleButton::builder().label("Stickers").group(&gifs_tab).build();

@@ -265,6 +265,7 @@ def convo_calls(convos, last=5):
 
 
 DOC_ID = "7357432314358409"
+UNSEND_DOC = "25000000000000017"  # only in a script the bootloader hands out, as on instagram.com
 INBOX_DOC = "24000000000000001"
 LIST_DOC = "24000000000000002"
 MESSAGES_DOC = "24000000000000003"
@@ -277,7 +278,7 @@ WEB_DOCS = {"25000000000000006": "PolarisFeedTimelineRootV2Query", "250000000000
             "25000000000000010": "PolarisPostRootQuery", "25000000000000011": "PolarisSearchBoxRefetchableQuery",
             "25000000000000012": "IGDOmniPickerSearchResultsListQuery", "25000000000000013": "usePolarisSaveMediaSaveMutation",
             "25000000000000014": "usePolarisSaveMediaUnsaveMutation", "25000000000000015": "PolarisSavedCollectionPickerQuery",
-            "25000000000000016": "usePolarisCommentCreateMutation"}
+            "25000000000000016": "usePolarisCommentCreateMutation", UNSEND_DOC: "IGDMessageUnsendDialogOffMsysMutation"}
 SAVED = {"703": True}  # media pk -> saved
 FOLDERS = {"17841": ["Recipes", set()], "17842": ["Travel", set()]}
 SAVE_FAILS = "--save-fails" in sys.argv  # the website's save mutation fails, so the older route is used
@@ -356,6 +357,11 @@ def inbox_page():
 
 
 def script(name):
+    if name == "UnsendBundle.js":
+        # The unsend dialog, which instagram.com loads on demand.
+        return ('__d("IGDMessageUnsendDialogOffMsysMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + UNSEND_DOC + '"}),null);'
+                '__d("IGDMessageUnsendDialogOffMsysMutation.graphql",[],(function(t,n,r,o,a,i){a.exports={fragment:{argumentDefinitions:['
+                '{defaultValue:null,kind:"LocalArgument",name:"message_id"},{defaultValue:null,kind:"LocalArgument",name:"thread_id"}]}}}),null);')
     if name == "IGDAWMainV4Worker.js":
         return f'self.importScripts("{base()}/rsrc.php/v4/yL/r/LSWorkerBundle.js");'
     if name == "LSWorkerBundle.js" and OFFMSYS:
@@ -370,7 +376,7 @@ def script(name):
                 '__d("IGDirectStoryShareMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + SHARE_DOC + '"}),null);'
                 '__d("IGDirectAnimatedMediaSendMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + GIF_DOC + '"}),null);'
                 '__d("IGDirectMediaSendMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + MEDIA_DOC + '"}),null);'
-                + "".join(f'__d("{n}_instagramRelayOperation",[],(function(a,b,c,d,e,f){{e.exports="{d}"}}),null);' for d, n in WEB_DOCS.items())
+                + "".join(f'__d("{n}_instagramRelayOperation",[],(function(a,b,c,d,e,f){{e.exports="{d}"}}),null);' for d, n in WEB_DOCS.items() if d != UNSEND_DOC)
                 + WEB_MODULES +
                 '__d("IGDMaxUnreadMessagesCount.relayprovider",[],(function(t,n,r,o,a,i,l){l.get=function(){return 20}}),null);'
                 '__d("useIGDSendText",["IGDirectTextSendMutation.graphql"],(function(t,n,r,o,a,i,l){function s(e){return{ig_thread_igid:e.id,text:e.text}}l.default=s}),98);'
@@ -622,6 +628,13 @@ def one_to_one(pk):
 
 def web_answer(name, v):
     pv = {k: x for k, x in v.items() if k.startswith("__relay_internal__pv__")}
+    if name == "IGDMessageUnsendDialogOffMsysMutation":
+        key = int(v["thread_id"]) if set(v) == {"message_id", "thread_id"} and str(v.get("thread_id") or "").isdigit() else None
+        found = next((m for m in MESSAGES.get(key, []) if m["mid"] == v.get("message_id") and m["sender"] == ME_CHAT), None)
+        if found is None:
+            return {"errors": [{"message": "A server error missing_required_variable_value occured.", "severity": "CRITICAL", "code": 1675012}], "data": None}
+        MESSAGES[key].remove(found)
+        return {"data": {"xig_direct_unsend_message": {"success": True}}}
     if name == "PolarisPostRootQuery":
         if not v.get("shortcode"):
             return {"errors": [{"message": "A server error missing_required_variable_value occured.", "severity": "CRITICAL", "code": 1675012}], "data": None}
@@ -988,6 +1001,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"status": "ok"})
         if path.startswith("/vid/") and path[5:] in VIDEOS:
             return self.serve_file(os.path.join(os.environ["FINSTA_MOCK_VIDEOS"], path[5:]), "video/mp4")
+        if path == "/ajax/bootloader-endpoint/":
+            mods = q.get("modules", [""])[0].split(",")
+            src = f"http://127.0.0.1:{PORT}/rsrc.php/v4/un/r/UnsendBundle.js"
+            res = {"x1": {"type": "js", "src": src}} if "IGDMessageUnsendDialogOffMsys.react" in mods else {}
+            body = ("for (;;);" + json.dumps({"__ar": 1, "payload": None, "rsrcMap": res}).replace("/", "\\/")).encode()  # escaped like Meta's
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-javascript")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path.startswith("/rsrc.php/"):
             js = script(path.rsplit("/", 1)[1]).encode()
             self.send_response(200)
