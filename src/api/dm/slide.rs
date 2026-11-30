@@ -194,8 +194,9 @@ impl SlideState {
             v["reactions"] = json!({"emojis": reactions});
         }
         if m["replied_to_message"].is_object() {
-            let quoted = s(&m["replied_to_message"]["content"]["text_body"]);
-            v["replied_to_message"] = json!({"text": if quoted.is_empty() { "an attachment".into() } else { quoted }});
+            let r = &m["replied_to_message"];
+            // The whole quoted message, so a reply to a photo can show it.
+            v["replied_to_message"] = json!({"text": s(&r["content"]["text_body"]), "item": self.item(t, r, viewer_pk)});
         }
         let c = &m["content"];
         if !m["tombstone_reason"].is_null() && m["tombstone_reason"] != "" {
@@ -934,5 +935,12 @@ mod tests {
         let item: crate::api::DmItem = parse(&st.item(&t, &hearts, "7")).unwrap();
         assert_eq!(item.reactions(), vec![IGD_HEART.to_string(), IGD_HEART.to_string()]);
         assert_eq!(item.replied_to_text().as_deref(), Some("x"));
+        // A reply to a photo names it and keeps it for a preview.
+        let to_photo = json!({"id": "m9", "sender_fbid": "100007", "content": {"__typename": "SlideMessageText", "text_body": "nice"},
+            "replied_to_message": {"id": "m3", "sender_fbid": "100042", "content": {"__typename": "SlideMessageImageContent",
+                "attachments": [{"attachment_cdn_url": "https://cdn.example/p.jpg", "preview_width": 1080, "preview_height": 1350}]}}});
+        let item: crate::api::DmItem = parse(&st.item(&t, &to_photo, "7")).unwrap();
+        assert_eq!(item.replied_to_text().as_deref(), Some("a photo"));
+        assert!(matches!(item.replied_to().map(|r| r.content()), Some(crate::api::DmContent::Media { image: Some(_), .. })));
     }
 }

@@ -868,11 +868,28 @@ impl DmItem {
             return None;
         }
         let text = str_at(r, &["text"]);
-        Some(if text.is_empty() {
-            "a message".into()
-        } else {
-            truncate(&text, 80)
+        if !text.is_empty() {
+            return Some(truncate(&text, 80));
+        }
+        // "Sent a photo" -> "a photo".
+        Some(match self.replied_to() {
+            Some(item) => {
+                let s = item.content().summary();
+                truncate(s.strip_prefix("Sent ").unwrap_or(&s), 80)
+            }
+            None => "a message".into(),
         })
+    }
+
+    /// The message this one replies to, when Instagram sent it whole (the
+    /// current inbox puts it under "item", the older API sends the item itself).
+    pub fn replied_to(&self) -> Option<DmItem> {
+        let r = self.get("replied_to_message");
+        let item = if r["item"].is_object() { &r["item"] } else { r };
+        if item["item_type"].as_str().is_none_or(str::is_empty) {
+            return None;
+        }
+        parse::<DmItem>(item)
     }
 
     /// The object describing a disappearing ("visual"/"raven") message.

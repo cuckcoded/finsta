@@ -1663,16 +1663,31 @@ fn message_widget(
         );
     }
     if let Some(quote) = item.replied_to_text() {
-        column.append(
+        let row = gtk::Box::builder().spacing(6).halign(align).css_classes(["reply-quote"]).build();
+        // A small picture of what's being replied to, when it's a photo, video, GIF or post.
+        let preview = match item.replied_to().map(|r| r.content()) {
+            Some(DmContent::Media { image, aspect, video, .. }) => Some(media_thumb(image, aspect, 40, video.is_some())),
+            Some(DmContent::Gif { url, aspect, .. }) => Some(animated_thumb(url, aspect, 40)),
+            Some(DmContent::Post(m)) => Some(media_thumb(m.image_url(320), m.aspect(), 40, false)),
+            Some(DmContent::Shared { preview: Some(p), aspect, .. }) => Some(media_thumb(Some(p), aspect, 40, false)),
+            _ => None,
+        };
+        if let Some(p) = preview {
+            p.add_css_class("rounded");
+            p.set_overflow(gtk::Overflow::Hidden);
+            p.set_valign(gtk::Align::Center);
+            row.append(&p);
+        }
+        row.append(
             &gtk::Label::builder()
                 .label(format!("Replying to: {quote}"))
                 .xalign(0.0)
-                .wrap(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
                 .max_width_chars(48)
-                .halign(align)
-                .css_classes(["reply-quote"])
+                .valign(gtk::Align::Center)
                 .build(),
         );
+        column.append(&row);
     }
 
     let bubble_class = if is_me { "outgoing" } else { "incoming" };

@@ -196,6 +196,7 @@ MESSAGES = {
         msg("a2", ME_CHAT, 90000, "Not yet, send them!"),
         msg("a3", 20001, 3100, attach=("blob", img("dmphoto", 1080, 1350))),
         {**msg("a4", ME_CHAT, 3000, "Wow 😍"), "reactions": [("\u2764", 20001)]},
+        {**msg("a4b", 20001, 2900, "This one is my favourite"), "reply": msg("a3", 20001, 3100, attach=("blob", img("dmphoto", 1080, 1350)))},
         msg("a5", 20001, 320, attach=("xma", "https://www.instagram.com/p/C503xyz/", "Golden hour in Bologna")),
         msg("a5r", 20001, 315, attach=("xma", "https://www.instagram.com/reel/C777xyz/", "A reel about mountains")),
         msg("a5s", 20001, 312, attach=("xma", "https://www.instagram.com/stories/marta.rossi/910012/?utm_source=ig", None)),
