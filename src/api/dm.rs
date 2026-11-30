@@ -2174,6 +2174,18 @@ impl Client {
         Ok(())
     }
 
+    /// Change the text of one of your messages.
+    pub async fn edit_message(&self, thread_id: &str, item_id: &str, text: &str) -> Result<()> {
+        let mut st = self.inner.dm.lock().await;
+        if st.config.is_none() {
+            self.dm_load_page(&mut st).await?;
+        }
+        if !Self::slide_mode(&st) {
+            bail!("Editing isn't available for this account in Finsta yet.");
+        }
+        self.slide_edit(&mut st, thread_id, item_id, text).await
+    }
+
     /// Share a story (its numeric id) as a story, not a link.
     pub async fn share_story(&self, to: &Recipient, media_pk: &str) -> Result<()> {
         let mut st = self.inner.dm.lock().await;

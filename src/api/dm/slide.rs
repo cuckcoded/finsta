@@ -35,6 +35,7 @@ const STORY_SHARE: &str = "IGDirectStoryShareMutation";
 const SEND_GIF: &str = "IGDirectAnimatedMediaSendMutation";
 const SEND_MEDIA: &str = "IGDirectMediaSendMutation";
 const REACT: &str = "IGDirectReactionSendMutation";
+const EDIT: &str = "IGDirectEditMessageMutation";
 
 /// Values the website computes on its side ("provided variables").
 const MAX_UNREAD: i64 = 20;
@@ -723,6 +724,23 @@ impl Client {
         let sent = &data["xig_direct_media_send_with_slide_messaging_response"];
         if s(&sent["message_id"]).is_empty() && s(&sent["id"]).is_empty() {
             bail!("Instagram didn't confirm the attachment");
+        }
+        Ok(())
+    }
+
+    /// Change the text of one of your messages, with the inputs
+    /// instagram.com's IGDMAPIEditMessage sends.
+    pub(super) async fn slide_edit(&self, st: &mut DmState, thread_id: &str, message_id: &str, text: &str) -> Result<()> {
+        let (fbid, _) = slide_target(st, &Recipient::Thread(thread_id.to_string()))?;
+        let vars = json!({
+            "body": {"sensitive_string_value": text},
+            "offline_threading_id": time_id().to_string(),
+            "target_message_id": message_id,
+            "thread_id": fbid,
+        });
+        let data = self.slide_op(st, EDIT, vars).await?;
+        if s(&data["direct_edit_message_with_slide_messaging_response"]["message_id"]).is_empty() {
+            bail!("Instagram didn't confirm the change");
         }
         Ok(())
     }

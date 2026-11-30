@@ -198,6 +198,7 @@ MESSAGES = {
         {**msg("a4", ME_CHAT, 3000, "Wow 😍"), "reactions": [("\u2764", 20001)]},
         {**msg("a4b", 20001, 2900, "This one is my favourite"), "reply": msg("a3", 20001, 3100, attach=("blob", img("dmphoto", 1080, 1350)))},
         msg("a5", 20001, 320, attach=("xma", "https://www.instagram.com/p/C503xyz/", "Golden hour in Bologna")),
+        msg("a5c", 20001, 318, attach=("xma", "https://www.instagram.com/p/C502xyz/?img_index=2", "New desk setup finally done")),  # a carousel, shared at its 2nd slide
         msg("a5r", 20001, 315, attach=("xma", "https://www.instagram.com/reel/C777xyz/", "A reel about mountains")),
         msg("a5s", 20001, 312, attach=("xma", "https://www.instagram.com/stories/marta.rossi/910012/?utm_source=ig", None)),
         msg("a5b", 20001, 310, attach=("raven",)),
@@ -315,10 +316,11 @@ REACT_DOC = "24000000000000007"
 SHARE_DOC = "24000000000000008"
 GIF_DOC = "24000000000000009"
 MEDIA_DOC = "24000000000000010"
+EDIT_DOC = "24000000000000011"
 UPLOADS = {}  # attachment id -> (consumer, MIME type, size); FINSTA_RUPLOAD_BASE=http://127.0.0.1:8765/rupload/
 GIPHY_KEY = "mockgiphykey"  # FINSTA_GIPHY_BASE=http://127.0.0.1:8765/giphy/ and this key in Preferences (GIFs and stickers)
 SLIDE_DOCS = {INBOX_DOC: "inbox", LIST_DOC: "more threads", MESSAGES_DOC: "messages", SEND_DOC: "send", MARK_DOC: "mark read", REPLY_DOC: "story reply",
-              REACT_DOC: "react", SHARE_DOC: "story share", GIF_DOC: "gif", MEDIA_DOC: "media"}
+              REACT_DOC: "react", SHARE_DOC: "story share", GIF_DOC: "gif", MEDIA_DOC: "media", EDIT_DOC: "edit"}
 REPLY_FAILS = "--reply-fails" in sys.argv  # story replies fail natively (as on instagram.com in November 2026)
 OFFMSYS = "--offmsys" in sys.argv  # instagram.com as of November 2026
 EMBED = "--embed" in sys.argv  # put the conversations in the page, as instagram.com did until late 2026
@@ -377,6 +379,7 @@ def script(name):
                 '__d("IGDirectStoryShareMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + SHARE_DOC + '"}),null);'
                 '__d("IGDirectAnimatedMediaSendMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + GIF_DOC + '"}),null);'
                 '__d("IGDirectMediaSendMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + MEDIA_DOC + '"}),null);'
+                '__d("IGDirectEditMessageMutation_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="' + EDIT_DOC + '"}),null);'
                 + "".join(f'__d("{n}_instagramRelayOperation",[],(function(a,b,c,d,e,f){{e.exports="{d}"}}),null);' for d, n in WEB_DOCS.items() if d != UNSEND_DOC)
                 + WEB_MODULES +
                 '__d("IGDMaxUnreadMessagesCount.relayprovider",[],(function(t,n,r,o,a,i,l){l.get=function(){return 20}}),null);'
@@ -507,6 +510,17 @@ def slide_answer(op, v):
         sent["reply"] = next((m for m in MESSAGES[key] if m["mid"] == d["reply_to_message_id"]), None)
         MESSAGES[key].append(sent)
         return {"data": {"direct_animated_media_send": {"message_id": sent["mid"], "id": "x"}}}
+    if op == "edit":
+        # As instagram.com's IGDMAPIEditMessage builds it.
+        if set(v) - {"__relay_internal__pv__IGDMaxUnreadMessagesCountrelayprovider"} != {"body", "offline_threading_id", "target_message_id", "thread_id"}:
+            return {"errors": [{"message": "A server error noncoercible_variable_value occured.", "severity": "CRITICAL", "code": 1675012}], "data": None}
+        key = int(v["thread_id"]) if str(v.get("thread_id") or "").isdigit() and int(v["thread_id"]) in MESSAGES else None
+        m = next((m for m in MESSAGES.get(key, []) if m["mid"] == v["target_message_id"] and m["sender"] == ME_CHAT), None)
+        text = (v.get("body") or {}).get("sensitive_string_value")
+        if m is None or not text or not v.get("offline_threading_id"):
+            return {"errors": [{"message": "A server error missing_required_variable_value occured.", "severity": "CRITICAL", "code": 1675012}], "data": None}
+        m["text"] = text
+        return {"data": {"direct_edit_message_with_slide_messaging_response": {"message_id": m["mid"], "timestamp_ms": str(m["ts"]), "id": "x"}}}
     if op == "media":
         # As instagram.com's IGDMAPISendMediaMessage and IGDMediaPublisher build it.
         if set(v) - {"__relay_internal__pv__IGDMaxUnreadMessagesCountrelayprovider"} != {"attachment_fbid", "forwarded_from_thread_id", "is_forwarded_from_own_message",

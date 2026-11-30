@@ -978,6 +978,77 @@ impl Chat {
         });
     }
 
+    /// Ask for the new text of one of your messages, then send it.
+    fn edit_dialog(self: &Rc<Self>, item_id: &str, text: &str) {
+        let Some(main) = self.main.upgrade() else { return };
+        let dialog = adw::AlertDialog::new(Some("Edit Message"), None);
+        dialog.set_prefer_wide_layout(true);
+        let entry = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .accepts_tab(false)
+            .top_margin(8)
+            .bottom_margin(8)
+            .left_margin(8)
+            .right_margin(8)
+            .build();
+        entry.buffer().set_text(text);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_height(120)
+            .max_content_height(320)
+            .propagate_natural_height(true)
+            .css_classes(["card"])
+            .child(&entry)
+            .build();
+        dialog.set_extra_child(Some(&scroll));
+        dialog.add_responses(&[("cancel", "Cancel"), ("save", "Save")]);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("save"));
+        dialog.set_close_response("cancel");
+        let (weak, item_id, old) = (Rc::downgrade(self), item_id.to_string(), text.to_string());
+        dialog.connect_response(None, move |_, response| {
+            let b = entry.buffer();
+            let new = b.text(&b.start_iter(), &b.end_iter(), false).trim().to_string();
+            if response == "save"
+                && !new.is_empty()
+                && new != old
+                && let Some(c) = weak.upgrade()
+            {
+                c.edit(&item_id, new);
+            }
+        });
+        dialog.present(Some(&main.window));
+    }
+
+    fn edit(self: &Rc<Self>, item_id: &str, text: String) {
+        let Some(main) = self.main.upgrade() else { return };
+        let thread_id = self.thread.borrow().thread_id.clone();
+        let (client, id, weak) = (main.client.clone(), item_id.to_string(), Rc::downgrade(self));
+        let (edited, t) = (id.clone(), text.clone());
+        glib::spawn_future_local(async move {
+            let res = rt::bg(async move { client.edit_message(&thread_id, &id, &t).await }).await;
+            let Some(c) = weak.upgrade() else { return };
+            match res {
+                Ok(()) => {
+                    // Refetching only adds messages, so change it here.
+                    if let Some(i) = c.items.borrow_mut().iter_mut().find(|i| i.item_id == edited) {
+                        i.extra.insert("text".into(), Value::String(text));
+                    }
+                    c.render();
+                }
+                Err(e) => {
+                    if let Some(main) = c.main.upgrade() {
+                        if api_login_required(&e) {
+                            main.handle_error(&e);
+                        } else {
+                            main.toast(&format!("Couldn't edit: {e}"));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     /// Ask, then take back one of your messages for everyone.
     fn confirm_unsend(self: &Rc<Self>, item_id: &str) {
         let Some(main) = self.main.upgrade() else { return };
@@ -1170,6 +1241,18 @@ fn message_menu(chat: &Rc<Chat>, bubble: &gtk::Widget, item: &DmItem) {
         }
         if item.user_id == chat.viewer_id && !item.item_id.starts_with("pending:") {
             m.section();
+            // Instagram lets you edit a text message for 15 minutes after sending it.
+            if let DmContent::Text(t) | DmContent::Link { text: t } = item.content()
+                && !t.is_empty()
+                && glib::DateTime::now_utc().map(|n| n.to_unix()).unwrap_or(0) - item.timestamp_secs() < 15 * 60
+            {
+                let (w, id) = (Rc::downgrade(&chat), item.item_id.clone());
+                m.item("Edit", move || {
+                    if let Some(chat) = w.upgrade() {
+                        chat.edit_dialog(&id, &t);
+                    }
+                });
+            }
             let (w, id) = (Rc::downgrade(&chat), item.item_id.clone());
             m.item("Unsend", move || {
                 if let Some(chat) = w.upgrade() {
@@ -1411,6 +1494,38 @@ pub fn media_thumb(url: Option<String>, aspect: f64, width: i32, video: bool) ->
     RatioBin::fixed(aspect, width, &overlay).upcast()
 }
 
+thread_local! {
+    /// The picture of the slide a shared carousel link points at, by link
+    /// (None: it couldn't be loaded), so redrawing the chat doesn't load it again.
+    static SLIDE_PREVIEWS: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+}
+
+/// Load the post `url` shares and put the picture of its shared slide in
+/// place of `thumb` (Instagram's preview may show another slide).
+fn load_slide_preview(main: &Rc<Main>, card: &gtk::Box, thumb: gtk::Widget, url: String, aspect: f64, width: i32) {
+    let Some(code) = crate::api::web::link_code(&url) else { return };
+    let slide = crate::api::web::link_slide(&url);
+    let (client, card) = (main.client.clone(), card.downgrade());
+    glib::spawn_future_local(async move {
+        let res = rt::bg(async move { client.media_by_code(&code).await }).await;
+        let image = match res {
+            Ok(m) => m.carousel_media.and_then(|c| c.get(slide).and_then(|s| s.image_url(320))),
+            Err(e) => {
+                eprintln!("finsta: couldn't load a shared post's slide: {e}");
+                None
+            }
+        };
+        SLIDE_PREVIEWS.with(|c| c.borrow_mut().insert(url, image.clone()));
+        if let (Some(image), Some(card)) = (image, card.upgrade())
+            && thumb.parent().as_ref() == Some(card.upcast_ref())
+        {
+            let new = media_thumb(Some(image), aspect, width, false);
+            card.insert_child_after(&new, Some(&thumb));
+            card.remove(&thumb);
+        }
+    });
+}
+
 fn shared_card(
     main: &Rc<Main>,
     title: &str,
@@ -1430,8 +1545,17 @@ fn shared_card(
         .overflow(gtk::Overflow::Hidden)
         .width_request(width)
         .build();
-    if preview.is_some() {
-        card.append(&media_thumb(preview, aspect, width, is_reel));
+    // A carousel shared at one of its slides shows that slide.
+    let slide_link = url.clone().filter(|u| crate::api::web::link_slide(u) > 0 && crate::api::web::link_code(u).is_some());
+    let known = slide_link.as_ref().and_then(|u| SLIDE_PREVIEWS.with(|c| c.borrow().get(u).cloned()));
+    let shared_preview = preview.clone();
+    let preview = known.clone().flatten().or(preview);
+    if preview.is_some() || slide_link.is_some() {
+        let thumb = media_thumb(preview, aspect, width, is_reel);
+        card.append(&thumb);
+        if let (Some(u), None) = (slide_link, known) {
+            load_slide_preview(main, &card, thumb, u, aspect, width);
+        }
     }
     let text = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -1476,7 +1600,7 @@ fn shared_card(
         let weak = Rc::downgrade(main);
         clickable(&card, move || {
             if let Some(main) = weak.upgrade() {
-                main.open_link(&url);
+                main.open_link_showing(&url, shared_preview.as_deref());
             }
         });
     }

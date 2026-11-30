@@ -782,7 +782,7 @@ fn media_content(media: &Media) -> gtk::Widget {
             counter.set_label(&format!("{}/{}", i + 1, items.len()));
         })
     };
-    show(0);
+    show(media.start_slide.min(items.len() - 1));
     {
         let show = show.clone();
         let index = index.clone();

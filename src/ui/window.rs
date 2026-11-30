@@ -582,6 +582,12 @@ impl Main {
     /// to a story in the story viewer; anything else (or a post that can't be
     /// loaded) opens in the browser.
     pub fn open_link(self: &Rc<Self>, url: &str) {
+        self.open_link_showing(url, None);
+    }
+
+    /// As `open_link`; a carousel opens at the slide whose picture is
+    /// `preview` (a shared post's preview shows the slide it was shared at).
+    pub fn open_link_showing(self: &Rc<Self>, url: &str, preview: Option<&str>) {
         if let Some(pk) = api::web::story_link_pk(url) {
             self.open_story(pk);
             return;
@@ -592,12 +598,19 @@ impl Main {
         };
         let weak = Rc::downgrade(self);
         let client = self.client.clone();
-        let url = url.to_string();
+        let (url, preview) = (url.to_string(), preview.map(str::to_string));
         glib::spawn_future_local(async move {
             let res = rt::bg(async move { client.media_by_code(&code).await }).await;
             let Some(main) = weak.upgrade() else { return };
             match res {
-                Ok(media) => main.open_post(media),
+                Ok(mut media) => {
+                    let shown = preview.as_deref().and_then(|p| media.slide_showing(p));
+                    if preview.is_some() && shown.is_none() && media.is_carousel() {
+                        eprintln!("finsta: no slide of a shared carousel matches its preview");
+                    }
+                    media.start_slide = shown.unwrap_or_else(|| api::web::link_slide(&url));
+                    main.open_post(media)
+                }
                 Err(e) if api::is_login_required(&e) => main.handle_error(&e),
                 Err(e) => {
                     eprintln!("finsta: couldn't load a linked post: {e}");

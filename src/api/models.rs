@@ -182,6 +182,9 @@ pub struct Media {
     pub video_versions: Option<Vec<ImageCandidate>>,
     #[serde(default)]
     pub carousel_media: Option<Vec<Media>>,
+    /// The carousel slide to show first (from 0), as a shared link points at it.
+    #[serde(skip)]
+    pub start_slide: usize,
     #[serde(default, deserialize_with = "de_i64")]
     pub original_width: i64,
     #[serde(default, deserialize_with = "de_i64")]
@@ -438,6 +441,19 @@ impl Media {
 
     pub fn is_video(&self) -> bool {
         self.media_type == 2
+    }
+
+    /// The carousel slide (from 0) whose picture is the image file `picture`
+    /// shows (same file name, any size), as a shared post's preview does.
+    pub fn slide_showing(&self, picture: &str) -> Option<usize> {
+        let file = |u: &str| u.split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_string();
+        let want = file(picture);
+        if want.is_empty() {
+            return None;
+        }
+        self.carousel_media.as_ref()?.iter().position(|s| {
+            s.image_versions2.as_ref().is_some_and(|v| v.candidates.iter().any(|c| file(&c.url) == want))
+        })
     }
 
     pub fn is_carousel(&self) -> bool {
@@ -1145,6 +1161,16 @@ impl DmContent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_slide_a_preview_shows() {
+        use serde_json::json;
+        let slide = |f: &str| json!({"image_versions2": {"candidates": [{"url": format!("https://cdn/v/t51/{f}?stp=dst-jpg_e35_p1080x1080&_nc=1")}]}});
+        let m: Media = serde_json::from_value(json!({"carousel_media": [slide("1_n.jpg"), slide("2_n.jpg"), slide("3_n.jpg")]})).unwrap();
+        assert_eq!(m.slide_showing("https://cdn/v/t51/2_n.jpg?stp=dst-jpg_s320x320"), Some(1));
+        assert_eq!(m.slide_showing("https://cdn/v/t51/9_n.jpg"), None);
+        assert_eq!(m.slide_showing(""), None);
+    }
     use serde_json::json;
 
     #[test]

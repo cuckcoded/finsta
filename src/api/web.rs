@@ -73,6 +73,17 @@ pub fn link_code(url: &str) -> Option<String> {
         .then(|| code.to_string())
 }
 
+/// The carousel slide (from 0) an instagram.com post link points at, as
+/// `?img_index=3` (counted from 1) does when a slide is shared.
+pub fn link_slide(url: &str) -> usize {
+    let query = url.split(['?', '#']).nth(1).unwrap_or_default();
+    query
+        .split('&')
+        .find_map(|p| p.strip_prefix("img_index="))
+        .and_then(|n| n.parse::<usize>().ok())
+        .map_or(0, |n| n.saturating_sub(1))
+}
+
 /// The story id in an instagram.com/stories/<user>/<id>/ link.
 pub fn story_link_pk(url: &str) -> Option<String> {
     let path = url.split("instagram.com/stories/").nth(1)?;
@@ -381,6 +392,14 @@ pub fn hashtag(query: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_shared_slide() {
+        assert_eq!(link_slide("https://www.instagram.com/p/C503xyz/?img_index=3"), 2);
+        assert_eq!(link_slide("https://www.instagram.com/p/C503xyz/?igsh=abc&img_index=1"), 0);
+        assert_eq!(link_slide("https://www.instagram.com/p/C503xyz/"), 0);
+        assert_eq!(link_slide("https://www.instagram.com/p/C503xyz/?img_index=x"), 0);
+    }
 
     #[test]
     fn shortcodes_and_links() {

@@ -74,8 +74,9 @@ There are no reels, no explore page, no suggested posts and no ads.
   with the usual actions: open, like, comment, share, save, download, copy
   the link, view the profile, send a message.
 - **Messages**: right-click a message to react with an emoji (pick yours
-  again to take it back), copy its text or open what it shares, or unsend
-  one of yours (it's removed for everyone); reactions show under the message. Double-click a message to reply to it. Type `:`
+  again to take it back), copy its text or open what it shares, edit one
+  of yours (for 15 minutes after sending) or unsend it (it's removed for
+  everyone); reactions show under the message. Double-click a message to reply to it. Type `:`
   and a name (`:pizza`) to search for an emoji while you write. GIFs and
   stickers play while they're on screen. The GIF button next to the message
   box searches GIPHY for GIFs or stickers and sends the one you pick; it
