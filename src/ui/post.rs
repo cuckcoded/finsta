@@ -530,7 +530,6 @@ fn detach(w: &gtk::Widget) {
 pub fn page(main: &Rc<Main>, media: &Media) -> adw::NavigationPage {
     let panel = comments::panel(main, media);
     let p = parts(main, media, focus_entry(&panel));
-    attach_card_menu(main, &p.media, media, &p.buttons, focus_entry(&panel), false);
     let comments_title = gtk::Label::builder()
         .label("Comments")
         .xalign(0.0)
@@ -595,9 +594,37 @@ pub fn page(main: &Rc<Main>, media: &Media) -> adw::NavigationPage {
     );
     side.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     side.append(&side_bottom);
+    // Hides the comments to see the photo or video bigger, and shows them again.
+    let comments_button = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-right-symbolic")
+        .tooltip_text("Toggle Comments")
+        .active(true)
+        .css_classes(["osd", "circular"])
+        // Top left: a carousel's counter sits at the top right.
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .margin_top(10)
+        .margin_start(10)
+        .build();
+    let pane_overlay = gtk::Overlay::builder().child(&pane).build();
+    pane_overlay.add_overlay(&comments_button);
+    let divider = gtk::Separator::new(gtk::Orientation::Vertical);
+    for w in [side.upcast_ref::<gtk::Widget>(), divider.upcast_ref()] {
+        comments_button.bind_property("active", w, "visible").sync_create().build();
+    }
+    // The menu's Comment shows the comments first: a hidden comment box can't take the cursor.
+    let (button, focus) = (comments_button.downgrade(), focus_entry(&panel));
+    let comment: Action = Rc::new(move || {
+        if let Some(b) = button.upgrade() {
+            b.set_active(true);
+        }
+        let focus = focus.clone();
+        glib::idle_add_local_once(move || focus());
+    });
+    attach_card_menu(main, &p.media, media, &p.buttons, comment, false);
     let wide = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    wide.append(&pane);
-    wide.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    wide.append(&pane_overlay);
+    wide.append(&divider);
     wide.append(&side);
 
     panel.list.set_margin_start(12);
