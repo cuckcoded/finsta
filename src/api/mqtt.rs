@@ -120,12 +120,14 @@ fn parse_packets(buf: &mut Vec<u8>) -> Result<Vec<Packet>> {
         out.push(match header >> 4 {
             2 => Packet::ConnAck(*body.get(1).unwrap_or(&255)),
             3 => {
+                // Cut short: the connection ends (and is made again) rather than the reader crashing.
+                let short = || anyhow!("bad MQTT packet");
                 let qos = (header >> 1) & 3;
-                let tlen = u16::from_be_bytes([body[0], body[1]]) as usize;
-                let topic = String::from_utf8_lossy(&body[2..2 + tlen]).to_string();
+                let tlen = u16::from_be_bytes(body.get(..2).ok_or_else(short)?.try_into()?) as usize;
+                let topic = String::from_utf8_lossy(body.get(2..2 + tlen).ok_or_else(short)?).to_string();
                 let mut p = 2 + tlen;
                 let id = if qos > 0 {
-                    let id = u16::from_be_bytes([body[p], body[p + 1]]);
+                    let id = u16::from_be_bytes(body.get(p..p + 2).ok_or_else(short)?.try_into()?);
                     p += 2;
                     Some(id)
                 } else {
@@ -315,5 +317,23 @@ impl Conn {
 impl Drop for Conn {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_publishes_and_refuses_short_ones() {
+        let mut buf = publish_packet("/ls_resp", b"{}", Some(7));
+        let packets = parse_packets(&mut buf).unwrap();
+        assert!(matches!(&packets[..], [Packet::Publish { topic, id: Some(7), payload }] if topic == "/ls_resp" && payload == b"{}"));
+        assert!(buf.is_empty());
+        // A publish whose topic is longer than the packet itself.
+        let mut short = packet(0x30, &[0, 9, b'/']);
+        assert!(parse_packets(&mut short).is_err());
+        let mut empty = packet(0x32, &[]);
+        assert!(parse_packets(&mut empty).is_err());
     }
 }

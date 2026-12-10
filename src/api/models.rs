@@ -957,16 +957,19 @@ impl DmItem {
     }
 
     /// The parts of a message that can change after it was sent and that
-    /// affect how it's shown (reactions, whether a disappearing photo was opened).
+    /// affect how it's shown (reactions, edited text, whether a disappearing
+    /// photo was opened).
     pub fn state_key(&self) -> String {
         let mut key = self.reactions().join(",");
-        if let DmContent::Disappearing(d) = self.content() {
-            key.push_str(&format!(
+        match self.content() {
+            DmContent::Disappearing(d) => key.push_str(&format!(
                 "|{}|{}|{}",
                 d.seen_user_ids.join(","),
                 d.action,
                 d.is_available()
-            ));
+            )),
+            DmContent::Text(t) | DmContent::Link { text: t } => key.push_str(&format!("|{t}")),
+            _ => {}
         }
         key
     }
@@ -1161,6 +1164,13 @@ impl DmContent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edited_text_changes_the_state() {
+        let msg = |t: &str| serde_json::from_value::<DmItem>(serde_json::json!({"item_id": "1", "item_type": "text", "text": t})).unwrap();
+        assert_ne!(msg("hi").state_key(), msg("hi there").state_key());
+        assert_eq!(msg("hi").state_key(), msg("hi").state_key());
+    }
 
     #[test]
     fn finds_the_slide_a_preview_shows() {

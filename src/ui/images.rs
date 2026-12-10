@@ -12,11 +12,40 @@ use tokio::sync::Semaphore;
 
 use crate::rt;
 
-const CACHE_SIZE: usize = 400;
+/// Decoded pictures kept for reuse, by memory: a story picture alone takes about 8 MB.
+const CACHE_BYTES: usize = 300 << 20;
+
+/// Decoded pictures by address, oldest first, and the memory they take.
+#[derive(Default)]
+struct Cache {
+    textures: HashMap<String, gdk::Texture>,
+    order: VecDeque<String>,
+    bytes: usize,
+}
 
 thread_local! {
-    static CACHE: RefCell<(HashMap<String, gdk::Texture>, VecDeque<String>)> =
-        RefCell::new((HashMap::new(), VecDeque::new()));
+    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+}
+
+fn texture_bytes(t: &gdk::Texture) -> usize {
+    t.width().max(0) as usize * t.height().max(0) as usize * 4
+}
+
+/// Keep `tex` for `key`, dropping the oldest pictures over the budget (but
+/// never the newest one).
+fn keep(key: &str, tex: gdk::Texture) {
+    CACHE.with_borrow_mut(|c| {
+        c.bytes += texture_bytes(&tex);
+        match c.textures.insert(key.to_string(), tex) {
+            Some(old) => c.bytes -= texture_bytes(&old),
+            None => c.order.push_back(key.to_string()),
+        }
+        while c.bytes > CACHE_BYTES && c.order.len() > 1 {
+            if let Some(old) = c.order.pop_front().and_then(|k| c.textures.remove(&k)) {
+                c.bytes -= texture_bytes(&old);
+            }
+        }
+    });
 }
 
 fn http() -> &'static reqwest::Client {
@@ -51,17 +80,12 @@ async fn fetch_and_decode(url: String) -> Option<gdk::Texture> {
 }
 
 pub fn cached(url: &str) -> Option<gdk::Texture> {
-    CACHE.with(|c| c.borrow().0.get(url).cloned())
+    CACHE.with_borrow(|c| c.textures.get(url).cloned())
 }
 
 /// Show `tex` wherever `key` is loaded, e.g. a photo on its way out.
 pub fn remember(key: &str, tex: gdk::Texture) {
-    CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.0.insert(key.to_string(), tex).is_none() {
-            c.1.push_back(key.to_string());
-        }
-    });
+    keep(key, tex);
 }
 
 pub async fn texture(url: &str) -> Option<gdk::Texture> {
@@ -72,17 +96,7 @@ pub async fn texture(url: &str) -> Option<gdk::Texture> {
         return Some(tex);
     }
     let tex = rt::bg(fetch_and_decode(url.to_string())).await?;
-    CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.0.insert(url.to_string(), tex.clone()).is_none() {
-            c.1.push_back(url.to_string());
-        }
-        while c.1.len() > CACHE_SIZE {
-            if let Some(old) = c.1.pop_front() {
-                c.0.remove(&old);
-            }
-        }
-    });
+    keep(url, tex.clone());
     Some(tex)
 }
 
@@ -211,4 +225,32 @@ pub fn load_avatar(avatar: &adw::Avatar, url: Option<String>) {
             avatar.set_custom_image(Some(&tex));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(width: i32, height: i32) -> gdk::Texture {
+        let bytes = glib::Bytes::from_owned(vec![0u8; (width * height * 4) as usize]);
+        gdk::MemoryTexture::new(width, height, gdk::MemoryFormat::R8g8b8a8, &bytes, (width * 4) as usize).upcast()
+    }
+
+    #[test]
+    fn keeps_pictures_within_the_memory_budget() {
+        // A story-sized picture is about 8 MB: 60 of them are over the 300 MB budget.
+        let story = picture(1080, 1920);
+        for i in 0..60 {
+            keep(&format!("story{i}"), story.clone());
+        }
+        CACHE.with_borrow(|c| {
+            assert!(c.bytes <= CACHE_BYTES);
+            assert_eq!(c.bytes, c.textures.len() * texture_bytes(&story));
+            assert!(c.textures.contains_key("story59") && !c.textures.contains_key("story0"));
+        });
+        // Replacing a picture doesn't count it twice.
+        let before = CACHE.with_borrow(|c| c.bytes);
+        keep("story59", story);
+        assert_eq!(CACHE.with_borrow(|c| c.bytes), before);
+    }
 }

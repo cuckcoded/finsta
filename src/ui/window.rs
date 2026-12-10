@@ -29,6 +29,8 @@ pub struct Main {
     pub search: OnceCell<Rc<search::SearchPage>>,
     suppress_search: Cell<bool>,
     logged_out: Cell<bool>,
+    /// A request was refused as signed out; checking whether the session really is.
+    checking_login: Cell<bool>,
     /// When the "Instagram is limiting requests" toast was last shown.
     limit_toast: Cell<Option<std::time::Instant>>,
 }
@@ -239,6 +241,7 @@ impl Main {
             search: OnceCell::new(),
             suppress_search: Cell::new(false),
             logged_out: Cell::new(false),
+            checking_login: Cell::new(false),
             limit_toast: Cell::new(None),
         });
 
@@ -696,11 +699,30 @@ impl Main {
 
     pub fn handle_error(self: &Rc<Self>, err: &anyhow::Error) {
         if api::is_login_required(err) {
-            if !self.logged_out.replace(true) {
-                self.toast(&err.to_string());
-                self.client.session().delete();
-                show_next_account(&self.window, &self.toasts);
+            if self.logged_out.get() || self.checking_login.replace(true) {
+                return;
             }
+            // One request refused doesn't mean the session is gone: ask for the
+            // account once more before forgetting it on this computer.
+            let (weak, client, message) = (Rc::downgrade(self), self.client.clone(), err.to_string());
+            glib::spawn_future_local(async move {
+                let res = rt::bg(async move { client.account_username().await }).await;
+                let Some(main) = weak.upgrade() else { return };
+                main.checking_login.set(false);
+                match res {
+                    Err(e) if api::is_login_required(&e) => {
+                        if !main.logged_out.replace(true) {
+                            main.toast(&message);
+                            main.client.session().delete();
+                            show_next_account(&main.window, &main.toasts);
+                        }
+                    }
+                    _ => {
+                        eprintln!("finsta: a request was refused as signed out, but the session still works");
+                        main.toast("Instagram refused this. Try again in a moment.");
+                    }
+                }
+            });
             return;
         }
         eprintln!("finsta: {err:#}");

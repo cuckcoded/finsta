@@ -1166,3 +1166,38 @@ fn describe_failure(json: &Value, text: &str, location: &str) -> String {
         None => format!("{} bytes that aren't JSON", text.len()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorts_answers_into_ok_limited_verify_and_signed_out() {
+        #[derive(Debug, PartialEq)]
+        enum Kind {
+            Ok,
+            Limited,
+            Verify,
+            SignedOut,
+            Other,
+        }
+        let kind = |status: u16, location: &str, json: Value| {
+            match check_response("test", reqwest::StatusCode::from_u16(status).unwrap(), location, &json, "") {
+                Ok(_) => Kind::Ok,
+                Err(e) if is_rate_limited(&e) => Kind::Limited,
+                Err(e) if is_login_required(&e) => Kind::SignedOut,
+                Err(e) if e.to_string() == VERIFY => Kind::Verify,
+                Err(_) => Kind::Other,
+            }
+        };
+        assert_eq!(kind(200, "", json!({"status": "ok"})), Kind::Ok);
+        assert_eq!(kind(429, "", json!({})), Kind::Limited);
+        // A throttled but valid session: must not sign you out.
+        assert_eq!(kind(401, "", json!({"message": "Please wait a few minutes before you try again.", "status": "fail"})), Kind::Limited);
+        assert_eq!(kind(400, "", json!({"message": "challenge_required", "status": "fail"})), Kind::Verify);
+        assert_eq!(kind(302, "https://www.instagram.com/challenge/?next=/", json!(null)), Kind::Verify);
+        assert_eq!(kind(401, "", json!({"message": "login_required", "status": "fail"})), Kind::SignedOut);
+        assert_eq!(kind(302, "https://www.instagram.com/accounts/login/", json!(null)), Kind::SignedOut);
+        assert_eq!(kind(400, "", json!({"message": "Sorry, this media has been deleted", "status": "fail"})), Kind::Other);
+    }
+}

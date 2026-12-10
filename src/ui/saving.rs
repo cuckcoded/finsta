@@ -271,7 +271,10 @@ pub fn set_song_saved(song: &Song, from: Option<String>, on: bool) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(&path, serde_json::to_string_pretty(&songs).unwrap_or_default()) {
+    // Written next to it, then renamed: a crash mid-write can't leave a cut-off file.
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(&songs).unwrap_or_default();
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)) {
         eprintln!("finsta: couldn't save the saved songs ({})", e.kind());
     }
 }

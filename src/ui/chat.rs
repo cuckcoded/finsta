@@ -19,8 +19,21 @@ use crate::ui::media_viewer::{self, Ephemeral};
 use crate::ui::images;
 use crate::ui::video;
 
-fn api_login_required(e: &anyhow::Error) -> bool {
-    crate::api::is_login_required(e)
+/// Drop the shown messages that fall in the time range of `newest` (the
+/// conversation's newest page) but aren't in it: they were unsent. Whether
+/// any were.
+fn drop_unsent(list: &mut Vec<DmItem>, ids: &mut HashSet<String>, newest: &[DmItem]) -> bool {
+    let Some(oldest) = newest.iter().map(|i| i.timestamp).min() else { return false };
+    let fresh: HashSet<&str> = newest.iter().map(|i| i.item_id.as_str()).collect();
+    let before = list.len();
+    list.retain(|i| {
+        let keep = i.timestamp < oldest || fresh.contains(i.item_id.as_str());
+        if !keep {
+            ids.remove(&i.item_id);
+        }
+        keep
+    });
+    list.len() != before
 }
 
 pub enum ChatTarget {
@@ -268,7 +281,7 @@ pub fn page(main: &Rc<Main>, target: ChatTarget) -> adw::NavigationPage {
     chat.render_header();
     chat.connect(&refresh);
     // Show the preview messages from the inbox right away.
-    chat.merge(thread.items.clone());
+    chat.merge(thread.items.clone(), false);
     chat.render();
 
     match target {
@@ -528,7 +541,7 @@ impl Chat {
         if users_changed || !was_known {
             self.render_header();
         }
-        let changed = self.merge(thread.items);
+        let changed = self.merge(thread.items, true);
         if changed && !initial {
             self.mark_active();
         }
@@ -581,17 +594,20 @@ impl Chat {
         }
     }
 
-    /// Add new messages and update ones whose reactions or opened-state
-    /// changed. Returns whether anything visible changed.
-    fn merge(&self, items: Vec<DmItem>) -> bool {
-        let mut changed = false;
+    /// Add new messages and update ones whose text, reactions or opened-state
+    /// changed. `newest`: `items` is the newest page of the conversation, so
+    /// shown messages in its time range that it lacks were unsent. Returns
+    /// whether anything visible changed.
+    fn merge(&self, items: Vec<DmItem>, newest: bool) -> bool {
+        // "snippet:" items are inbox previews, not real messages.
+        let items: Vec<DmItem> = items
+            .into_iter()
+            .filter(|i| !i.item_id.is_empty() && !i.item_id.starts_with("snippet:"))
+            .collect();
         let mut list = self.items.borrow_mut();
         let mut ids = self.ids.borrow_mut();
+        let mut changed = newest && drop_unsent(&mut list, &mut ids, &items);
         for item in items {
-            // "snippet:" items are inbox previews, not real messages.
-            if item.item_id.is_empty() || item.item_id.starts_with("snippet:") {
-                continue;
-            }
             if ids.insert(item.item_id.clone()) {
                 list.push(item);
                 changed = true;
@@ -731,7 +747,7 @@ impl Chat {
                     c.keep_distance_from_bottom
                         .set(Some(adj.upper() - adj.value() - adj.page_size()));
                     c.stick_to_bottom.set(false);
-                    c.merge(thread.items);
+                    c.merge(thread.items, false);
                     c.render();
                 }
                 Err(e) => {
@@ -968,7 +984,7 @@ impl Chat {
                 }
                 chat.render();
                 if let Some(main) = chat.main.upgrade() {
-                    if api_login_required(&e) {
+                    if crate::api::is_login_required(&e) {
                         main.handle_error(&e);
                     } else {
                         main.toast("Couldn't send your reaction");
@@ -1038,7 +1054,7 @@ impl Chat {
                 }
                 Err(e) => {
                     if let Some(main) = c.main.upgrade() {
-                        if api_login_required(&e) {
+                        if crate::api::is_login_required(&e) {
                             main.handle_error(&e);
                         } else {
                             main.toast(&format!("Couldn't edit: {e}"));
@@ -1087,7 +1103,7 @@ impl Chat {
                 }
                 Err(e) => {
                     if let Some(main) = c.main.upgrade() {
-                        if api_login_required(&e) {
+                        if crate::api::is_login_required(&e) {
                             main.handle_error(&e);
                         } else {
                             main.toast(&format!("Couldn't unsend: {e}"));
@@ -1935,4 +1951,24 @@ fn message_widget(
         row.append(&spacer);
     }
     row.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str, ts: i64) -> DmItem {
+        serde_json::from_value(serde_json::json!({"item_id": id, "timestamp": ts, "item_type": "text", "text": id})).unwrap()
+    }
+
+    #[test]
+    fn drops_messages_unsent_from_the_newest_page() {
+        let mut list = vec![item("old", 1), item("a", 5), item("gone", 6), item("b", 7)];
+        let mut ids: HashSet<String> = list.iter().map(|i| i.item_id.clone()).collect();
+        // The newest page starts at "a": "old" is simply older, "gone" was unsent.
+        assert!(drop_unsent(&mut list, &mut ids, &[item("a", 5), item("b", 7)]));
+        assert_eq!(list.iter().map(|i| i.item_id.as_str()).collect::<Vec<_>>(), ["old", "a", "b"]);
+        assert!(!ids.contains("gone"));
+        assert!(!drop_unsent(&mut list, &mut ids, &[]));
+    }
 }
