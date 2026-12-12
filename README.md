@@ -9,6 +9,9 @@ libadwaita. It does two things:
 
 There are no reels, no explore page, no suggested posts and no ads.
 
+The name "finsta" is an abbreviation of "finto instagram" (in eng: fake instagram)
+and refers to private instagram accounts reserved for close friends.
+
 ## Design rules
 
 - **The home feed is the only place that loads more as you scroll**, and it
